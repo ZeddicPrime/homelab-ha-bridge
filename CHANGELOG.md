@@ -3,6 +3,19 @@
 Bridges show the section for a release as its release notes in Home Assistant, so the
 first lines of each section should say what changes for someone pressing Install.
 
+## 0.5.1
+
+Fewer false container updates. Multi-arch images (most official Docker Hub images) are often
+republished for another platform with the same image for yours; those no longer show as updates.
+
+- When a tag's digest changes, the bridge compares the image for this host's platform in the old
+  and new index (read from the registry). If it's the same, the update entity stays current and
+  offers no Install; its attributes note that the tag was republished (`platform_note`,
+  `tag_digest`). The answer is kept until either digest changes, so the registry is asked once.
+- Installing such an update no longer reports "Reinstalled; still …": Compose leaves the container
+  as it is, and the result now says it was already up to date.
+- A real change to this platform's image is offered as before.
+
 ## 0.5.0
 
 For apps a vendor install runs from a systemd unit. Nothing changes on a host unless its config uses the new option.

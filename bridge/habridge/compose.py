@@ -49,7 +49,7 @@ from datetime import datetime
 
 from . import util
 from .core import Plugin
-from .registry import Registry, USER_AGENT, local_arch, parse_ref
+from .registry import Registry, USER_AGENT, local_arch, local_variant, parse_ref
 from .util import (clean, docker, is_prerelease, label_version, now_iso, release_url, short, slug,
                    strip_ansi)
 
@@ -281,6 +281,7 @@ class ComposePlugin(Plugin):
         self.interval = float(cfg.get("check_interval_hours", 6)) * 3600
         self.reg = Registry(USER_AGENT)
         self.arch = local_arch()
+        self.variant = local_variant()
         self.lock = threading.Lock()          # guards projects/results/busy
         self.work = threading.Lock()          # one check or install at a time
         self.busy = set()                     # keys with an install running
@@ -782,8 +783,21 @@ class ComposePlugin(Plugin):
         try:
             remote = self.reg.digest(registry, repo, tag)
             res["latest_digest"] = remote
+            same_platform = False
+            if local_digest and remote != local_digest:
+                same_platform = self.same_platform_image(key, registry, repo, local_digest, remote, prev, res)
             if local_digest and remote == local_digest:
                 res["latest_version"] = installed
+            elif same_platform:
+                # The tag moved, but only for other platforms (a multi-arch index rebuilt for
+                # another architecture, or new attestations): what this host runs is current.
+                # Compose wouldn't recreate the container, so nothing is offered.
+                res["tag_digest"] = remote
+                res["latest_digest"] = local_digest
+                res["latest_version"] = installed
+                res["release_summary"] = ""
+                res["platform_note"] = (f"`{tag}` was republished ({short(remote)}) with the same "
+                                        f"linux/{self.arch} image as the one running.")
             else:
                 rv = None
                 try:
@@ -820,6 +834,26 @@ class ComposePlugin(Plugin):
         with self.lock:
             self.results[key] = res
         return res
+
+    def same_platform_image(self, key, registry, repo, local, remote, prev, res):
+        """True when the tag's new index holds the same image for this host's platform as the
+        index the running container came from. Both indexes are read from the registry (GETs,
+        which Docker Hub counts as pulls), so the answer is kept until either digest changes."""
+        cached = prev.get("platform_compare") or {}
+        if cached.get("installed") == local and cached.get("latest") == remote:
+            res["platform_compare"] = cached
+            return bool(cached.get("same"))
+        try:
+            mine = self.reg.platform_digest(registry, repo, local, self.arch, self.variant)
+            theirs = self.reg.platform_digest(registry, repo, remote, self.arch, self.variant)
+        except Exception as e:  # noqa: BLE001
+            # The running index may be gone from the registry: fall back to offering the update.
+            log.info("%s: couldn't compare platform images (%s)", key, e)
+            return False
+        same = bool(mine and theirs and mine == theirs)
+        res["platform_compare"] = {"installed": local, "latest": remote, "same": same,
+                                   "platform": f"linux/{self.arch}", "image": theirs}
+        return same
 
     def prereleases_allowed(self, key):
         return key is not None and key in (self.cfg.get("allow_prereleases") or [])
@@ -1282,8 +1316,12 @@ class ComposePlugin(Plugin):
                         step("image", "prune", "-f", check=False)
                 after = self.check_project(p)
                 now = after.get("installed_version")
-                result = (f"Updated {before} → {now}" if before and now and before != now
-                          else f"Reinstalled; still {now}")
+                if before and now and before != now:
+                    result = f"Updated {before} → {now}"
+                elif after.get("platform_note"):
+                    result = f"Already up to date ({now}): {after['platform_note']}"
+                else:
+                    result = f"Reinstalled; still {now}"
         except Exception as e:  # noqa: BLE001
             result = f"Failed: {e}"
             log.error("%s: %s", key, result)

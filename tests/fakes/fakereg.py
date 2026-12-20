@@ -34,11 +34,13 @@ class H(BaseHTTPRequestHandler):
         if kind == "blobs":
             return self._send(307, b"", {"Location": f"/blobstore/{ref}"})
         for tag in reg[repo]:
-            idx, blobs, _ = fakelib.objects(repo, tag)
-            if ref == tag: ref = idx
-            if ref in blobs:
-                body, mt = blobs[ref]
-                return self._send(200, body, {"Content-Type": mt, "Docker-Content-Digest": ref})
+            if ref == tag: ref = fakelib.objects(repo, tag)[0]
+        for tag, ent in reg[repo].items():
+            for state in [ent] + ent.get("previous", []):   # a registry keeps old digests
+                idx, blobs, _ = fakelib.objects_ent(state)
+                if ref in blobs:
+                    body, mt = blobs[ref]
+                    return self._send(200, body, {"Content-Type": mt, "Docker-Content-Digest": ref})
         return self._send(404)
     do_GET = do_HEAD = handle_req
 ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()

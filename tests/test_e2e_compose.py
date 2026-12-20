@@ -541,6 +541,41 @@ time.sleep(3)
 check("unit: a bad unit name is ignored (redis restarts through Docker)", open(SCLOG).read().count("\n") == n_sc
       and "Ignoring systemd unit" in open(f"{T}/bridge.out").read())
 
+print("R. tag republished for another platform only: no update offered")
+def db():
+    return last("immich/database/state", js=True) or {}
+def db_attr():
+    return last("immich/database/attributes", js=True) or {}
+check("database current before", wait(lambda: db().get("installed_version") == db().get("latest_version")
+                                      and db().get("installed_version")), db())
+ent = reg["test/postgres"]["14"]
+old_idx = fakelib.objects("test/postgres", "14")[0]
+ent["previous"] = [{k: v for k, v in ent.items() if k != "previous"}]
+ent["arm_salt"] = "rebuilt-arm64"
+jw(f"{T}/reg.json", reg)
+new_idx = fakelib.objects("test/postgres", "14")[0]
+check("fake: index moved, amd64 image the same", new_idx != old_idx)
+press("immich/check", "CHECK")
+check("platform: compared", wait(lambda: (db_attr().get("platform_compare") or {}).get("latest") == new_idx), db_attr())
+check("platform: no update offered", db().get("installed_version") == db().get("latest_version"), db())
+check("platform: note and tag digest", "same linux/amd64 image" in db_attr().get("platform_note", "")
+      and db_attr().get("tag_digest") == new_idx, db_attr())
+n_get = open(f"{T}/reg.log").read().count(f"GET /v2/test/postgres/manifests/{old_idx}")
+press("immich/check", "CHECK")
+time.sleep(3)
+check("platform: answer cached (no new registry GETs)",
+      open(f"{T}/reg.log").read().count(f"GET /v2/test/postgres/manifests/{old_idx}") == n_get)
+press("immich/database/install", "INSTALL")
+check("platform: install reports already up to date", wait(lambda: db_attr().get("last_install_result", "")
+                                                          .startswith("Already up to date"), 30), db_attr())
+c = json.load(open(os.environ["FAKE_DOCKER_STATE"]))["containers"]["immich-postgres"]
+check("platform: container left in place", c["Running"], c)
+ent["previous"].append({k: v for k, v in ent.items() if k != "previous"})
+ent["labels"]["org.opencontainers.image.version"] = "14.20"
+jw(f"{T}/reg.json", reg)
+press("immich/check", "CHECK")
+check("platform: a real change is still offered", wait(lambda: db().get("latest_version") == "14.20"), db())
+
 print("K. HA schema")
 with lock:
     allm = list(msgs)

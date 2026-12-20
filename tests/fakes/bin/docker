@@ -31,7 +31,8 @@ if a[:1] == ["compose"]:
         name, repo, tag = split(sc["image"])
         idx, _, labels = fakelib.objects(repo, tag)
         iid = "sha256:img" + idx[7:19]
-        st["images"].setdefault(iid, {"RepoTags": [], "RepoDigests": [f"{name}@{idx}"], "Labels": labels})
+        st["images"].setdefault(iid, {"RepoTags": [], "RepoDigests": [f"{name}@{idx}"], "Labels": labels,
+                                      "Platform": fakelib.amd64(repo, tag)})
         for i in st["images"].values():
             i["RepoTags"] = [t for t in i["RepoTags"] if t != sc["image"]]
         st["images"][iid]["RepoTags"].append(sc["image"])
@@ -39,6 +40,11 @@ if a[:1] == ["compose"]:
     if a[1] == "up":
         iid = next(k for k, v in st["images"].items() if sc["image"] in v["RepoTags"])
         cn = sc.get("container_name") or f"{cfg['name']}-{svc}-1"
+        cur = st["containers"].get(cn)
+        if cur and cur["Running"] and st["images"].get(cur["Image"], {}).get("Platform") \
+                and st["images"][cur["Image"]].get("Platform") == st["images"][iid].get("Platform"):
+            # Like Compose: the image for this platform is unchanged, so the container stays
+            print(f" Container {cn} Running"); sys.exit(0)
         st["containers"][cn] = {"Image": iid, "Running": cn not in st.get("fail_start", []) and iid not in st.get("fail_images", [])}
         print(f" Container {cn} Started"); save(); sys.exit(0)
 if a[0] == "exec":

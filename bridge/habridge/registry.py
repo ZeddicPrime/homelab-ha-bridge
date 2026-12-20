@@ -47,6 +47,10 @@ def local_arch():
     return {"x86_64": "amd64", "aarch64": "arm64", "armv7l": "arm"}.get(m, m)
 
 
+def local_variant():
+    return {"armv7l": "v7", "armv6l": "v6", "aarch64": "v8"}.get(platform.machine().lower())
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *a, **k):
         return None
@@ -115,6 +119,25 @@ class Registry:
         if not d:
             raise RuntimeError(f"{registry}/{repo}: no digest returned")
         return d
+
+    def platform_digest(self, registry, repo, ref, arch, variant=None):
+        """Digest of the image manifest this platform runs under ref: its entry in an
+        index / manifest list, or ref's own digest when ref is a single-platform manifest.
+        None when the index has no entry for this platform. A GET, so callers cache it."""
+        r = self._req(registry, repo, f"manifests/{ref}")
+        try:
+            m = json.load(r)
+            own = r.headers.get("Docker-Content-Digest") or ref
+        finally:
+            r.close()
+        if "manifests" not in m:
+            return own
+        cands = [e for e in m["manifests"]
+                 if (e.get("platform") or {}).get("os") == "linux"
+                 and (e.get("platform") or {}).get("architecture") == arch]
+        if variant:
+            cands.sort(key=lambda e: (e.get("platform") or {}).get("variant") != variant)
+        return cands[0]["digest"] if cands else None
 
     def labels(self, registry, repo, ref, arch):
         """Labels of the image config for this platform (best effort)."""
