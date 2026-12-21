@@ -1,5 +1,5 @@
 """Fake application servers for the app-plugin tests: Jellyfin's API, Foundry's
-/api/status and /setup, package manifests, the Foundry releases page and a GitHub
+/api/status and /setup, Mail-Archiver's metrics, package manifests, the Foundry releases page and a GitHub
 release for the bridge itself. State lives in a JSON file the test edits; every
 POST is appended to <state>.calls as one JSON line.
 
@@ -91,6 +91,13 @@ class H(BaseHTTPRequestHandler):
             if fs.get("down"):
                 return self._send(502, "down", "text/plain")
             return self._send(200, fs["status"])
+        if path == "/ma/api/v1/metrics":
+            ma = st["mailarchiver"]
+            if ma.get("down"):
+                return self._send(502, "Bad Gateway", "text/plain")
+            if self.headers.get("Authorization") != f"Bearer {ma['key']}":
+                return self._send(401, {"title": "Unauthorized"})
+            return self._send(200, ma["text"], "text/plain; version=0.0.4")
         if path.startswith("/manifest/"):
             m = st.get("manifests", {}).get(path.split("/", 2)[2])
             return self._send(200, m) if m else self._send(404, {})

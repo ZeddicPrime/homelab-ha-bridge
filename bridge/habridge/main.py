@@ -20,10 +20,12 @@ def available_plugins():
     from .foundry import FoundryPlugin
     from .immich import ImmichPlugin
     from .jellyfin import JellyfinPlugin
+    from .mailarchiver import MailArchiverPlugin
     from .hostos import HostOSPlugin
     from .selfupdate import SelfUpdatePlugin
     return {"compose": ComposePlugin, "immich": ImmichPlugin, "jellyfin": JellyfinPlugin,
-            "foundry": FoundryPlugin, "anthias": AnthiasPlugin, "os": HostOSPlugin,
+            "foundry": FoundryPlugin, "anthias": AnthiasPlugin, "mailarchiver": MailArchiverPlugin,
+            "os": HostOSPlugin,
             "selfupdate": SelfUpdatePlugin}
 
 
@@ -34,7 +36,7 @@ def os_enabled(cfg):
 
 def build_plugins(bridge, cfg):
     """Plugins come from config "plugins"; without it: compose, plus immich,
-    jellyfin, foundry or anthias when the config has that section. os is added
+    jellyfin, foundry, anthias or mailarchiver when the config has that section. os is added
     on every host unless the config says "os": false; selfupdate always, last."""
     available = available_plugins()
     names = cfg.get("plugins")
@@ -42,7 +44,7 @@ def build_plugins(bridge, cfg):
         names = ["compose"]
         if (cfg.get("immich") or {}).get("api_key"):
             names.append("immich")
-        for app in ("jellyfin", "foundry", "anthias"):
+        for app in ("jellyfin", "foundry", "anthias", "mailarchiver"):
             if cfg.get(app):
                 names.append(app)
     names = [n for n in names if n not in ("os", "selfupdate")]

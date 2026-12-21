@@ -47,6 +47,7 @@ install uses it: anything that varies is found at runtime or set in the host's c
 | --- | --- | --- |
 | `compose` | Docker Compose services under the compose root | the entities above |
 | `immich` | Immich (with a `compose` group) | sign-ins, signed-in devices, library size, job queues |
+| `mailarchiver` | Mail-Archiver (with its Prometheus metrics on and an administrator's API key) | server and database health, archived emails, originals missing, sync failures, last sync per account and "Sync stale", and optionally the newest file in a backup folder and "Backup stale" |
 | `jellyfin` | Jellyfin installed as a package | server, streams and transcodes, library counts and scan, restart, GPU load, OS updates, and an update entity that runs the host's update command (e.g. a community script's `update`) |
 | `foundry` | Foundry VTT | a "Foundry VTT" device: server, world, players, logins (event), backups, core / game-system / module updates (optional module groups), launch world and return to setup |
 | `anthias` | Anthias on a Raspberry Pi | online, health (undervoltage, storage, CEC, Anthias web), CPU temperature, projector standby/wake, next clip, restart viewer, reboot, shut down, and a read-only Anthias update entity |
@@ -173,7 +174,7 @@ python3 -I homelab-ha-bridge-$VER/bridge/bridge.py --name media --check-discover
 | `auto_updated` | `{}` | `{"<key>": "who updates it"}` for services whose own install updates them (e.g. a vendor's Watchtower): versions are shown, Install isn't offered |
 | `groups` | `{}` | `{"app": {"title": "...", "members": ["server", "worker"], "health_of": "server", "compose_check_url": ".../{version}/docker-compose.yml"}}` |
 | `db_dump` | none | For groups: `{"container": "...", "user": "postgres", "dir": "...", "keep": 3}` |
-| `plugins` | `["compose"]` | See Plugins; each plugin's own settings go in a section named after it (`immich`, `jellyfin`, `foundry`, `anthias`), described at the top of its module in `bridge/habridge/` |
+| `plugins` | `["compose"]` | See Plugins; each plugin's own settings go in a section named after it (`immich`, `jellyfin`, `foundry`, `anthias`, `mailarchiver`), described at the top of its module in `bridge/habridge/` |
 | `os` | on | `false` to turn the OS plugin off; or `{"check_hours": 6, "disk_paths": ["/"], "disk_warn_percent": 90, "timeout_minutes": 60}` |
 | `self_update` | on | `{"enabled": false}` to turn it off; `check_interval_hours` |
 

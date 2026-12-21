@@ -1,7 +1,8 @@
 """End-to-end scenarios for the application plugins (Jellyfin, Foundry VTT, OS, Anthias): real
 mosquitto, fake application servers (fakes/fake_apps.py) and fake host commands
 (systemctl, dpkg-query, apt, dpkg, nvidia-smi, an update command) written into a temp
-folder. Also covers --check-discovery and the "don't restart during an install" rule."""
+folder. Also covers Mail-Archiver's metrics, --check-discovery and the "don't restart during an
+install" rule."""
 import json, os, re, shutil, subprocess, sys, tempfile, textwrap, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -825,6 +826,74 @@ elif a[0] == "restart": print(a[1])
     check("A10 the install finished first", (last("pi/host-os/packages/attributes", js=True) or {})
           .get("last_install_status") == "updated", last("pi/host-os/packages/attributes"))
     stop(pb)
+
+    # =================================================================== Mail-Archiver
+    print("M. Mail-Archiver plugin")
+    MA = f"{T}/mail"
+    BK = f"{MA}/backups"
+    os.makedirs(BK)
+
+    def ma_text(last_sync, emails=4321, db_up=1, failures=0):
+        now_s = time.time()
+        lab = 'account_id="1",account="Mail",enabled="true"'
+        return "\n".join([
+            "mailarchiver_up 1", "mailarchiver_metrics_ready 1", f"mailarchiver_db_up {db_up}",
+            f"mailarchiver_metrics_refresh_timestamp_seconds {now_s - 30}", f"mailarchiver_emails {emails}",
+            "mailarchiver_raw_messages 4321", "mailarchiver_raw_messages_enabled 1", "mailarchiver_raw_messages_missing 0",
+            'mailarchiver_accounts{state="enabled"} 1', 'mailarchiver_accounts{state="disabled"} 0',
+            f"mailarchiver_account_never_synced{{{lab}}} 0",
+            f"mailarchiver_account_last_sync_timestamp_seconds{{{lab}}} {last_sync}",
+            f'mailarchiver_sync_failures_total{{reason="failed"}} {failures}']) + "\n"
+
+    with open(f"{BK}/app-1.dump", "w") as f:
+        f.write("dump")
+    state["mailarchiver"] = {"key": "ma-key", "text": ma_text(time.time() - 120)}
+    jw(f"{T}/apps.json", state)
+    MCFG = f"{MA}/config.json"
+    mcfg = {"mqtt": {"host": "127.0.0.1", "port": BPORT, "keepalive": 2}, "plugins": ["mailarchiver"],
+            "self_update": {"enabled": False}, "os": False,
+            "mailarchiver": {"url": f"{API}/ma", "api_key": "ma-key", "poll_seconds": 1, "sync_stale_hours": 1,
+                             "backup": {"dir": BK, "pattern": "*.dump", "stale_hours": 1}}}
+    jw(MCFG, mcfg)
+    mb = run_bridge("mail", MCFG, f"{MA}/log")
+
+    check("M1 discovery: Sync stale", wait(lambda: disc("binary_sensor", "mail_ha", "mailarchiver_sync_stale")),
+          open(f"{T}/mail.out").read()[-2000:])
+    ss = disc("binary_sensor", "mail_ha", "mailarchiver_sync_stale") or {}
+    check("M1 IDs, problem class and the host's availability",
+          ss.get("unique_id") == "mail_ha_mailarchiver_sync_stale" and ss.get("default_entity_id") == "binary_sensor.mail_sync_stale"
+          and ss.get("device_class") == "problem" and ss.get("availability_topic") == "mail/availability", ss)
+    check("M1 backup entities with a backup section",
+          disc("sensor", "mail_ha", "mailarchiver_last_backup") and disc("binary_sensor", "mail_ha", "mailarchiver_backup_stale"))
+    check("M2 server up", wait(lambda: last("mail/mailarchiver/server/state") == "ON"), last("mail/mailarchiver/server/attributes"))
+    check("M2 archived emails", last("mail/mailarchiver/emails/state") == "4321")
+    check("M2 sync fresh", last("mail/mailarchiver/sync/stale") == "OFF" and last("mail/mailarchiver/sync/last") not in (None, "None"))
+    check("M2 backup fresh", wait(lambda: last("mail/mailarchiver/backup/stale") == "OFF")
+          and (last("mail/mailarchiver/backup/attributes", js=True) or {}).get("newest") == "app-1.dump")
+
+    state["mailarchiver"]["text"] = ma_text(time.time() - 3 * 3600, failures=2); jw(f"{T}/apps.json", state)
+    check("M3 a sync three hours old is stale", wait(lambda: last("mail/mailarchiver/sync/stale") == "ON"))
+    check("M3 sync failures counted", last("mail/mailarchiver/sync_failures/state") == "2")
+    state["mailarchiver"]["text"] = ma_text(time.time() - 60); jw(f"{T}/apps.json", state)
+    check("M3 clears after a sync", wait(lambda: last("mail/mailarchiver/sync/stale") == "OFF"))
+
+    state["mailarchiver"]["key"] = "rotated"; jw(f"{T}/apps.json", state)
+    check("M4 a wrong key turns the server off and says why",
+          wait(lambda: last("mail/mailarchiver/server/state") == "OFF")
+          and "check the API key" in (last("mail/mailarchiver/server/attributes", js=True) or {}).get("last_error", ""))
+    state["mailarchiver"]["key"] = "ma-key"; state["mailarchiver"]["down"] = True; jw(f"{T}/apps.json", state)
+    check("M4 unreachable: server off, sync not stale yet (last sync a minute ago)",
+          wait(lambda: "502" in (last("mail/mailarchiver/server/attributes", js=True) or {}).get("last_error", ""))
+          and last("mail/mailarchiver/sync/stale") == "OFF")
+    state["mailarchiver"]["down"] = False; jw(f"{T}/apps.json", state)
+    check("M4 back up", wait(lambda: last("mail/mailarchiver/server/state") == "ON"))
+
+    old = time.time() - 2 * 3600
+    os.utime(f"{BK}/app-1.dump", (old, old))
+    check("M5 an old backup is stale", wait(lambda: last("mail/mailarchiver/backup/stale") == "ON"))
+    stop(mb)
+    rc, out = check_discovery("mail", MCFG)
+    check("M6 --check-discovery: nothing lost", rc == 0, out)
 finally:
     for p in procs:
         p.terminate()

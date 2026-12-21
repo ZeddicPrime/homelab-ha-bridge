@@ -3,6 +3,22 @@
 Bridges show the section for a release as its release notes in Home Assistant, so the
 first lines of each section should say what changes for someone pressing Install.
 
+## 0.6.0
+
+Adds a Mail-Archiver plugin. Nothing changes on a host unless its config turns it on.
+
+- New plugin `mailarchiver`: reads Mail-Archiver's metrics endpoint (`/api/v1/metrics`, which needs
+  `Api__Enabled=true`, `Metrics__Enabled=true` and an administrator's API key) every 5 minutes.
+- Entities: Server (endpoint, database and metrics snapshot healthy), Archived emails, Originals
+  missing, Sync failures (since Mail-Archiver last started), Last sync (the oldest last successful
+  sync among enabled accounts, every account in the attributes) and Sync stale (an enabled account
+  older than `sync_stale_hours`, default 24, or never synced, or no account enabled).
+- Sync stale is judged from the last sync times the bridge has seen, so it also turns on when
+  Mail-Archiver itself stays unreachable.
+- Optional `backup` section (`dir`, `pattern`, `stale_hours`): Last backup (the newest matching
+  file) and Backup stale.
+- Check for updates also polls Mail-Archiver at once.
+
 ## 0.5.1
 
 Fewer false container updates. Multi-arch images (most official Docker Hub images) are often

@@ -298,3 +298,139 @@ class HostOS(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MailArchiver(unittest.TestCase):
+    """The Mail-Archiver plugin's metrics parsing and staleness rules, with a fixed clock."""
+
+    NOW = 1_800_000_000.0
+
+    def metrics(self, accounts, emails=120, missing=0, db_up=1, ready=1, refreshed=None, failures=None):
+        lines = ["# HELP mailarchiver_up x", "# TYPE mailarchiver_up gauge", "mailarchiver_up 1",
+                 f"mailarchiver_metrics_ready {ready}", f"mailarchiver_db_up {db_up}",
+                 f"mailarchiver_metrics_refresh_timestamp_seconds {refreshed if refreshed is not None else self.NOW - 60}",
+                 f"mailarchiver_emails {emails}", "mailarchiver_raw_messages 118",
+                 "mailarchiver_raw_messages_enabled 1", f"mailarchiver_raw_messages_missing {missing}"]
+        for aid, name, enabled, last in accounts:
+            lab = f'account_id="{aid}",account="{name}",enabled="{"true" if enabled else "false"}"'
+            lines.append(f"mailarchiver_account_never_synced{{{lab}}} {1 if last is None else 0}")
+            if last is not None:
+                lines.append(f"mailarchiver_account_last_sync_timestamp_seconds{{{lab}}} {last}")
+                lines.append(f"mailarchiver_account_sync_age_seconds{{{lab}}} {self.NOW - last}")
+        for reason, n in (failures or {}).items():
+            lines.append(f'mailarchiver_sync_failures_total{{reason="{reason}"}} {n}')
+        return "\n".join(lines) + "\n"
+
+    def monitor(self, **cfg):
+        from habridge.mailarchiver import MailArchiverMonitor
+        self.out = {}
+        state = {}
+        mon = MailArchiverMonitor(dict({"api_key": "k", "sync_stale_hours": 1}, **cfg), "mail", {"identifiers": ["x"]},
+                                  {"name": "t"}, lambda t, p, r: self.out.__setitem__(t, p),
+                                  lambda lvl, msg: None, state, lambda: None)
+        return mon
+
+    def poll(self, mon, text, now=None):
+        if isinstance(text, Exception):
+            def boom():
+                raise text
+            mon._get_metrics = boom
+        else:
+            mon._get_metrics = lambda: text
+        mon.poll(now=self.NOW if now is None else now)
+
+    def test_parse_labels_and_escapes(self):
+        from habridge.mailarchiver import parse_metrics
+        m = parse_metrics('# HELP a b\nx_total{reason="fai\\"led",b="c"} 3\nplain 2.5 1700000000\nbad line\n')
+        self.assertEqual(m["x_total"], [({"reason": 'fai"led', "b": "c"}, 3.0)])
+        self.assertEqual(m["plain"], [({}, 2.5)])
+        self.assertNotIn("bad", m)
+
+    def test_healthy(self):
+        mon = self.monitor()
+        self.poll(mon, self.metrics([("1", "Mail", True, self.NOW - 300)], failures={"failed": 2, "timeout": 1}))
+        self.assertEqual(self.out["mail/mailarchiver/server/state"], "ON")
+        self.assertEqual(self.out["mail/mailarchiver/emails/state"], "120")
+        self.assertEqual(self.out["mail/mailarchiver/sync/stale"], "OFF")
+        self.assertEqual(self.out["mail/mailarchiver/sync/last"], "2027-01-15T07:55:00+00:00")
+        self.assertEqual(self.out["mail/mailarchiver/sync_failures/state"], "3")
+        self.assertEqual(json.loads(self.out["mail/mailarchiver/sync_failures/attributes"])["by_reason"],
+                         {"failed": 2, "timeout": 1})
+
+    def test_stale_and_never_synced(self):
+        mon = self.monitor()
+        self.poll(mon, self.metrics([("1", "Mail", True, self.NOW - 7200)]))
+        self.assertEqual(self.out["mail/mailarchiver/sync/stale"], "ON")
+        self.assertEqual(json.loads(self.out["mail/mailarchiver/sync/attributes"])["stale_accounts"], ["Mail"])
+        self.poll(mon, self.metrics([("1", "Mail", True, self.NOW - 60), ("2", "New", True, None)]))
+        self.assertEqual(self.out["mail/mailarchiver/sync/stale"], "ON")
+        self.assertEqual(self.out["mail/mailarchiver/sync/last"], "None")  # an enabled account never synced
+        # a disabled account that never synced doesn't count
+        self.poll(mon, self.metrics([("1", "Mail", True, self.NOW - 60), ("2", "Old", False, None)]))
+        self.assertEqual(self.out["mail/mailarchiver/sync/stale"], "OFF")
+
+    def test_no_enabled_account_is_stale(self):
+        mon = self.monitor()
+        self.poll(mon, self.metrics([("1", "Mail", False, self.NOW - 60)]))
+        self.assertEqual(self.out["mail/mailarchiver/sync/stale"], "ON")
+        self.assertEqual(json.loads(self.out["mail/mailarchiver/sync/attributes"])["note"], "No enabled account")
+
+    def test_unreachable_ages_the_last_known_sync(self):
+        import urllib.error
+        mon = self.monitor()
+        self.poll(mon, self.metrics([("1", "Mail", True, self.NOW - 60)]))
+        self.poll(mon, urllib.error.URLError("connection refused"), now=self.NOW + 600)
+        self.assertEqual(self.out["mail/mailarchiver/server/state"], "OFF")
+        self.assertEqual(self.out["mail/mailarchiver/sync/stale"], "OFF")  # 11 minutes: not yet
+        self.poll(mon, urllib.error.URLError("connection refused"), now=self.NOW + 7200)
+        self.assertEqual(self.out["mail/mailarchiver/sync/stale"], "ON")  # still down two hours later
+        self.assertIn("connection refused", json.loads(self.out["mail/mailarchiver/server/attributes"])["last_error"])
+
+    def test_http_errors_explain(self):
+        import io
+        import urllib.error
+        mon = self.monitor()
+        for code, words in ((401, "check the API key"), (403, "administrator"), (404, "Metrics__Enabled")):
+            self.poll(mon, urllib.error.HTTPError("u", code, "x", {}, io.BytesIO(b"")))
+            self.assertEqual(self.out["mail/mailarchiver/server/state"], "OFF")
+            self.assertIn(words, json.loads(self.out["mail/mailarchiver/server/attributes"])["last_error"])
+
+    def test_database_down_or_snapshot_old(self):
+        mon = self.monitor()
+        self.poll(mon, self.metrics([("1", "Mail", True, self.NOW - 60)], db_up=0))
+        self.assertEqual(self.out["mail/mailarchiver/server/state"], "OFF")
+        self.assertIn("database", json.loads(self.out["mail/mailarchiver/server/attributes"])["last_error"])
+        self.poll(mon, self.metrics([("1", "Mail", True, self.NOW - 60)], refreshed=self.NOW - 3600))
+        self.assertEqual(self.out["mail/mailarchiver/server/state"], "OFF")
+
+    def test_backup_folder(self):
+        import tempfile
+        d = tempfile.mkdtemp()
+        mon = self.monitor(backup={"dir": d, "pattern": "*.dump", "stale_hours": 2})
+        topics = [t for t, _ in mon.discovery()]
+        self.assertIn("homeassistant/binary_sensor/mail_ha/mailarchiver_backup_stale/config", topics)
+        self.poll(mon, self.metrics([("1", "Mail", True, self.NOW - 60)]))
+        self.assertEqual(self.out["mail/mailarchiver/backup/stale"], "ON")  # nothing there yet
+        for name, age in (("app-1.dump", 30000), ("app-2.dump", 3000), ("notes.txt", 10)):
+            p = os.path.join(d, name)
+            with open(p, "w") as f:
+                f.write("x")
+            os.utime(p, (self.NOW - age, self.NOW - age))
+        self.poll(mon, self.metrics([("1", "Mail", True, self.NOW - 60)]))
+        self.assertEqual(self.out["mail/mailarchiver/backup/stale"], "OFF")
+        attrs = json.loads(self.out["mail/mailarchiver/backup/attributes"])
+        self.assertEqual((attrs["newest"], attrs["files"]), ("app-2.dump", 2))
+        self.poll(mon, self.metrics([("1", "Mail", True, self.NOW - 60)]), now=self.NOW + 7200)
+        self.assertEqual(self.out["mail/mailarchiver/backup/stale"], "ON")
+
+    def test_no_backup_section_no_backup_entities(self):
+        mon = self.monitor()
+        self.assertFalse([t for t, _ in mon.discovery() if "backup" in t])
+
+    def test_ids_and_availability(self):
+        mon = self.monitor()
+        conf = dict(mon.discovery())["homeassistant/binary_sensor/mail_ha/mailarchiver_sync_stale/config"]
+        self.assertEqual(conf["unique_id"], "mail_ha_mailarchiver_sync_stale")
+        self.assertEqual(conf["default_entity_id"], "binary_sensor.mail_sync_stale")
+        self.assertEqual(conf["availability_topic"], "mail/availability")
+        self.assertEqual(conf["device_class"], "problem")
